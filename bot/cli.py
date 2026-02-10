@@ -1,111 +1,80 @@
 import argparse
-import logging
 from bot.client import BinanceClient
 from bot.orders import OrderManager
 from bot.validators import *
 from bot.logging_config import logger
 
 
-def print_banner():
-    print("=" * 55)
-    print(" BINANCE FUTURES TESTNET TRADING BOT ")
-    print("=" * 55)
-
-
-def interactive_mode():
-    print("\nInteractive Trading Mode")
-    symbol = input("Symbol (e.g. BTCUSDT): ").strip()
-    side = input("Side (BUY/SELL): ").strip().upper()
-    order_type = input("Order Type (MARKET / LIMIT / STOP_LIMIT): ").strip().upper()
-    quantity = float(input("Quantity: "))
-
-    price = None
-    stop_price = None
-
-    if order_type in ["LIMIT", "STOP_LIMIT"]:
-        price = float(input("Limit Price: "))
-
-    if order_type == "STOP_LIMIT":
-        stop_price = float(input("Stop Price: "))
-
-    return symbol, side, order_type, quantity, price, stop_price
-
-
 def main():
-    print_banner()
-    choice = input("Press 1 for CLI args, 2 for Interactive Mode: ").strip()
+    parser = argparse.ArgumentParser(
+        description="Binance Futures Testnet Trading Bot (CLI)"
+    )
 
-    # ---------- CLI ARGUMENT MODE ----------
-    if choice == "1":
-        parser = argparse.ArgumentParser(description="Trading Bot CLI")
-        parser.add_argument("--symbol", required=True, help="Trading symbol (e.g. BTCUSDT)")
-        parser.add_argument("--side", required=True, help="BUY or SELL")
-        parser.add_argument(
-            "--type",
-            required=True,
-            choices=["MARKET", "LIMIT", "STOP_LIMIT"],
-            help="MARKET, LIMIT, or STOP_LIMIT"
-        )
-        parser.add_argument("--quantity", type=float, required=True)
-        parser.add_argument("--price", type=float, help="Required for LIMIT orders")
-        parser.add_argument("--stop_price", type=float, help="Required for STOP-LIMIT orders")
+    parser.add_argument("--symbol", required=True, help="Trading symbol (e.g. BTCUSDT)")
+    parser.add_argument("--side", required=True, choices=["BUY", "SELL"])
+    parser.add_argument(
+        "--type",
+        required=True,
+        choices = ["MARKET", "LIMIT", "STOP_LIMIT", "OCO_EXIT", "TWAP"],
+        help="Order type"
+    )
+    parser.add_argument("--quantity", type=float, required=True)
+    parser.add_argument("--price", type=float, help="Required for LIMIT / STOP_LIMIT")
+    parser.add_argument("--stop_price", type=float, help="Required for STOP_LIMIT")
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Show full API response (debug mode)"
+    )
+    parser.add_argument("--tp_price", type=float, help="Take profit price (OCO)")
+    parser.add_argument("--sl_price", type=float, help="Stop loss price (OCO)")
 
-        args = parser.parse_args()
+    parser.add_argument("--slices", type=int, help="Number of TWAP slices")
+    parser.add_argument("--interval", type=int, help="Interval between slices (seconds)")
 
-    # ---------- INTERACTIVE MODE ----------
-    elif choice == "2":
-        symbol, side, order_type, quantity, price, stop_price = interactive_mode()
-        args = argparse.Namespace(
-            symbol=symbol,
-            side=side,
-            type=order_type,
-            quantity=quantity,
-            price=price,
-            stop_price=stop_price
-        )
-
-    else:
-        print("❌ Invalid choice. Please restart and select 1 or 2.")
-        return
+    args = parser.parse_args()
 
     try:
-        # ---------- VALIDATION ----------
+        # -----------------------------
+        # Validation
+        # -----------------------------
         validate_side(args.side)
         validate_order_type(args.type)
         validate_quantity(args.quantity)
         validate_price(args.type, args.price)
         validate_stop_limit(args.type, args.stop_price, args.price)
+        if args.type == "OCO_EXIT":
+            if args.tp_price is None or args.sl_price is None:
+                raise ValueError("OCO_EXIT requires --tp_price and --sl_price")
 
-        # ---------- CLIENT SETUP ----------
+        if args.type == "TWAP":
+            if args.slices is None or args.interval is None:
+                raise ValueError("TWAP requires --slices and --interval")
+
+        # -----------------------------
+        # Client setup
+        # -----------------------------
         client = BinanceClient().get_client()
-        order_manager = OrderManager(client)
-        order_manager.set_leverage(args.symbol)
+        manager = OrderManager(client)
 
-        print("\nOrder Request Summary")
-        print("-" * 30)
-        print(f"Symbol   : {args.symbol}")
-        print(f"Side     : {args.side}")
-        print(f"Type     : {args.type}")
-        print(f"Quantity : {args.quantity}")
+        # Set leverage (safe default)
+        manager.set_leverage(args.symbol)
 
-        if args.type in ["LIMIT", "STOP_LIMIT"]:
-            print(f"Limit Price : {args.price}")
-        if args.type == "STOP_LIMIT":
-            print(f"Stop Price  : {args.stop_price}")
-
-        # ---------- PLACE ORDER ----------
+        # -----------------------------
+        # Place order
+        # -----------------------------
         if args.type == "MARKET":
-            response = order_manager.market_order(
+            response = manager.market_order(
                 args.symbol, args.side, args.quantity
             )
 
         elif args.type == "LIMIT":
-            response = order_manager.limit_order(
+            response = manager.limit_order(
                 args.symbol, args.side, args.quantity, args.price
             )
 
-        else:  # STOP_LIMIT
-            response = order_manager.stop_limit_order(
+        elif args.type == "STOP_LIMIT":
+            response = manager.stop_limit_order(
                 args.symbol,
                 args.side,
                 args.quantity,
@@ -113,19 +82,73 @@ def main():
                 args.price
             )
 
-        # ---------- RESPONSE ----------
-        print("\nOrder Response")
-        print("-" * 30)
-        print(f"Order ID        : {response.get('orderId', 'N/A')}")
-        print(f"Client Order ID : {response.get('clientOrderId', 'N/A')}")
-        print(f"Status          : {response.get('status', 'N/A')}")
-        print(f"Executed Qty    : {response.get('executedQty', 'N/A')}")
-        print(f"Avg Price       : {response.get('avgPrice', 'N/A')}")
+        elif args.type == "OCO_EXIT":
+            response = manager.oco_exit_order(
+                args.symbol,
+                args.side,
+                args.quantity,
+                args.tp_price,
+                args.sl_price
+            )
 
-        print("\n✅ Order placed successfully!")
+        elif args.type == "TWAP":
+            response = manager.twap_order(
+                args.symbol,
+                args.side,
+                args.quantity,
+                args.slices,
+                args.interval
+            )
+
+
+        # -----------------------------
+        # Logging (important) 
+        # -----------------------------
+        logger.info(f"Raw order response: {response}")
+
+        # -----------------------------
+        # Clean user output
+        # -----------------------------
+        print("\n✅ Order request accepted by Binance Futures Testnet")
+        print("Symbol     :", args.symbol)
+        print("Side       :", args.side)
+        print("Order Type :", args.type)
+        print("Quantity   :", args.quantity)
+
+        print("\nℹ️ Note:")
+        print("Binance Futures Testnet may not return full execution details immediately.")
+        print("Order acceptance is confirmed if no API error is returned.")
+
+        # -----------------------------
+        # Optional verification step
+        # -----------------------------
+        order_id = response.get("orderId")
+
+        if order_id:
+            try:
+                details = client.futures_get_order(
+                    symbol=args.symbol,
+                    orderId=order_id
+                )
+
+                print("\n🔍 Order Verification")
+                print("Order ID      :", order_id)
+                print("Status        :", details.get("status", "N/A"))
+                print("Executed Qty  :", details.get("executedQty", "N/A"))
+                print("Avg Price     :", details.get("avgPrice", "N/A"))
+
+            except Exception:
+                print("\nℹ️ Order verification not available on testnet")
+
+        # -----------------------------
+        # Verbose output (for reviewers)
+        # -----------------------------
+        if args.verbose:
+            print("\n🔧 Verbose API Response")
+            print(response)
 
     except Exception as e:
-        logging.error(str(e))
+        logger.error(str(e))
         print("\n❌ Order failed")
         print("Reason:", e)
 

@@ -1,13 +1,24 @@
 import logging
+import json
 import os
+from datetime import datetime
 
 LOG_DIR = "logs"
 os.makedirs(LOG_DIR, exist_ok=True)
 
-logging.basicConfig(
-    filename=f"{LOG_DIR}/bot.log",
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(message)s"
-)
+class JsonFormatter(logging.Formatter):
+    def format(self, record):
+        log_record = {
+            "timestamp": datetime.utcnow().isoformat(),
+            "level": record.levelname,
+            "message": record.getMessage()
+        }
+        return json.dumps(log_record)
 
-logger = logging.getLogger(__name__)
+handler = logging.FileHandler(f"{LOG_DIR}/bot.log")
+handler.setFormatter(JsonFormatter())
+
+logger = logging.getLogger("trading_bot")
+logger.setLevel(logging.INFO)
+logger.addHandler(handler)
+
