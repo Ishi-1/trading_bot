@@ -157,3 +157,12 @@ Timestamps
 Order requests
 Raw API responses
 Error traces
+
+Assumptions Section (SHORT & CLEAR)
+
+Include:
+Binance Testnet may return empty {} responses
+No exception = order accepted
+Focus is execution, not strategy
+OCO/TWAP not exposed via CLI intentionally
+
